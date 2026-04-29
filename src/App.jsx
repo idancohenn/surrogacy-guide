@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { 
   Home, 
   Map, 
@@ -21,7 +21,48 @@ import {
   ChevronRight
 } from 'lucide-react';
 
-// --- (הערה: קוד Firebase הוסר כרגע כדי שהאתר יעלה בלי שגיאות. נוסיף אותו כשנגדיר מסד נתונים) ---
+// ייבוא פונקציות הליבה של Firebase
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  onAuthStateChanged,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  onSnapshot, 
+  addDoc, 
+  updateDoc,
+  doc,
+  serverTimestamp
+} from 'firebase/firestore';
+
+// הגדרות הפרויקט שלך מה-Firebase Console
+const firebaseConfig = {
+  apiKey: "AIzaSyAKzpYugDRLJPKvh6QMok8967BL26sEHVE",
+  authDomain: "surrogacy-guide-db.firebaseapp.com",
+  projectId: "surrogacy-guide-db",
+  storageBucket: "surrogacy-guide-db.firebasestorage.app",
+  messagingSenderId: "495308856099",
+  appId: "1:495308856099:web:d1db7e2dbb1447244bca96"
+};
+
+// אתחול השירותים
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+// מזהה ייחודי לאחסון הנתונים
+const appId = "surrogacy-guide-israel-app";
+const CURRENT_YEAR = new Date().getFullYear();
+
+// פונקציות עזר מחוץ לרכיב כדי למנוע שגיאות של Linter Purity
+const generateUniqueId = () => Date.now().toString();
+const getCurrentIsoString = () => new Date().toISOString();
 
 function IsraelFlagIcon({ size = 18, className = "" }) {
   return (
@@ -40,15 +81,84 @@ export default function App() {
   const [isLeadModalOpen, setIsLeadModalOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
-  // מצבים זמניים (Mock State) במקום Firebase עד שנגדיר אותו
-  const user = null; 
-  const posts = [];
-  const loadingPosts = false;
+  // מצבים של פיירבייס
+  const [user, setUser] = useState(null);
+  const [posts, setPosts] = useState([]);
+  const [loadingPosts, setLoadingPosts] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const handleGoogleLogin = () => alert("התחברות תווסף בקרוב!");
-  const handleLogout = () => alert("התנתקות תווסף בקרוב!");
+  // חיבור אוטומטי (אנונימי או קיים) בטעינה ראשונה
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        await signInAnonymously(auth);
+      } catch (error) {
+        console.error("Auth init error:", error);
+      }
+    };
+    initAuth();
 
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // האזנה לשינויים בפורום בזמן אמת
+  useEffect(() => {
+    if (!user) return;
+
+    const postsRef = collection(db, 'artifacts', appId, 'public', 'data', 'forum_posts');
+    
+    const unsubscribe = onSnapshot(postsRef, 
+      (snapshot) => {
+        const fetchedPosts = [];
+        snapshot.forEach((doc) => {
+          const data = doc.data();
+          fetchedPosts.push({ 
+            id: doc.id, 
+            ...data,
+            displayDate: data.createdAt?.toDate ? data.createdAt.toDate().toLocaleDateString('he-IL') : 'פורסם לאחרונה'
+          });
+        });
+        
+        // מיון פוסטים לפי זמן
+        fetchedPosts.sort((a, b) => {
+          const timeA = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+          const timeB = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+          return timeB - timeA;
+        });
+
+        setPosts(fetchedPosts);
+        setLoadingPosts(false);
+      },
+      (error) => {
+        console.error("Firestore error:", error);
+        setLoadingPosts(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [user]);
+
+  const handleGoogleLogin = async () => {
+    try {
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(auth, provider);
+    } catch (error) {
+      console.error("Google login error:", error);
+      setErrorMsg("התחברות באמצעות גוגל נכשלה.");
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await signOut(auth);
+      await signInAnonymously(auth);
+    } catch (error) {
+      console.error("Logout error", error);
+    }
+  };
 
   return (
     <div dir="rtl" className="min-h-screen flex flex-col bg-gradient-to-br from-slate-50 to-teal-50/30 font-sans text-right text-slate-800">
@@ -138,6 +248,8 @@ export default function App() {
             loading={loadingPosts}
             handleGoogleLogin={handleGoogleLogin}
             handleLogout={handleLogout}
+            db={db}
+            appId={appId}
           />
         )}
       </main>
@@ -148,7 +260,7 @@ export default function App() {
           <p className="mb-2">
             <strong className="text-slate-300">הבהרה:</strong> כל המידע המופיע באתר זה נועד להעשרה ולמידע כללי בלבד. אין לראות במידע זה משום ייעוץ משפטי, רפואי או מקצועי אחר. התהליכים והחוקים במדינות השונות עשויים להשתנות מעת לעת. טרם קבלת החלטות מעשיות, חובה להיוועץ עם עורכי דין, רופאים ומומחים רלוונטיים.
           </p>
-          <p>© {new Date().getFullYear()} המדריך המלא לפונדקאות. נבנה על מנת לסייע ולהנגיש מידע.</p>
+          <p>© {CURRENT_YEAR} המדריך המלא לפונדקאות. נבנה על מנת לסייע ולהנגיש מידע.</p>
         </div>
       </footer>
 
@@ -156,6 +268,8 @@ export default function App() {
       {isLeadModalOpen && (
         <LeadModal 
           onClose={() => setIsLeadModalOpen(false)} 
+          db={db}
+          appId={appId}
         />
       )}
     </div>
@@ -458,7 +572,7 @@ function TabArticles() {
   const [selectedArticle, setSelectedArticle] = useState(null);
 
   const articles = [
-        {
+    {
       id: 1,
       isSponsored: false,
       tag: "תרומת ביצית",
@@ -538,7 +652,7 @@ function TabArticles() {
       tag: "בשיתוף סוכנות פונדקאות בינלאומית",
       title: "המדריך המלא לפונדקאות בקולומביה",
       summary: "קולומביה הפכה לאחד היעדים המבוקשים ביותר. מה חשוב לדעת על הפסיקה המקומית, זמני ההמתנה ועלויות התהליך? כל מה שצריך לדעת בכתבה הבאה.",
-      image: "colombia_street.jpg",
+      image: "/colombia_street.jpg",
       content: `קולומביה הפכה בשנים האחרונות לאחד היעדים המבוקשים ביותר עבור ישראלים – זוגות סטרייטים, זוגות גאים ויחידנים – המבקשים להגשים את חלום ההורות. 
 
 למה דווקא קולומביה?
@@ -716,7 +830,7 @@ function TabArticles() {
   );
 }
 
-function TabCommunity({ user, posts, searchQuery, setSearchQuery, loading, handleGoogleLogin, handleLogout }) {
+function TabCommunity({ user, posts, searchQuery, setSearchQuery, loading, handleGoogleLogin, handleLogout, db, appId }) {
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [isAnonymous, setIsAnonymous] = useState(false);
@@ -732,27 +846,69 @@ function TabCommunity({ user, posts, searchQuery, setSearchQuery, loading, handl
     post.replies?.some(reply => reply.content?.includes(searchQuery))
   );
 
-  const handleCreatePost = (e) => {
+  const handleCreatePost = async (e) => {
     e.preventDefault();
-    if (isPosting) return; // prevent double submits
-    // basic validation if form fields are present (inputs are required in UI anyway)
-    if (!newTitle.trim() || !newContent.trim()) return;
-
-    // simulate async post until the DB is connected
+    if (!newTitle.trim() || !newContent.trim() || !user) return;
+    
     setIsPosting(true);
-    setTimeout(() => {
-      setIsPosting(false);
-      // reset form locally for better UX
+    try {
+      const postsRef = collection(db, 'artifacts', appId, 'public', 'data', 'forum_posts');
+      
+      let authorName = "אורח/ת אנונימי/ת";
+      if (!isAnonymous) {
+        authorName = user.displayName || user.email ? user.email.split('@')[0] : "משתמש רשום";
+      }
+
+      await addDoc(postsRef, {
+        title: newTitle,
+        content: newContent,
+        authorName: authorName,
+        authorId: user.uid,
+        createdAt: serverTimestamp(),
+        replies: []
+      });
+      
       setNewTitle('');
       setNewContent('');
       setIsAnonymous(false);
-      alert("הפורום יופעל בקרוב לאחר הגדרת מסד נתונים!");
-    }, 800);
+    } catch (error) {
+      console.error("Error adding post: ", error);
+      alert("אירעה שגיאה בפרסום השאלה.");
+    } finally {
+      setIsPosting(false);
+    }
   };
 
-  const handleAddReply = (postId, currentReplies, e) => {
+  const handleAddReply = async (postId, currentReplies, e) => {
     e.preventDefault();
-     alert("מערכת התגובות תופעל בקרוב!");
+    if (!replyContent.trim() || !user) return;
+
+    try {
+      const postRef = doc(db, 'artifacts', appId, 'public', 'data', 'forum_posts', postId);
+      
+      let authorName = "אורח/ת אנונימי/ת";
+      if (!isAnonymous) {
+        authorName = user.displayName || user.email ? user.email.split('@')[0] : "משתמש רשום";
+      }
+
+      const newReply = {
+        id: generateUniqueId(),
+        content: replyContent,
+        authorName: authorName,
+        authorId: user.uid,
+        createdAt: getCurrentIsoString()
+      };
+
+      await updateDoc(postRef, {
+        replies: [...(currentReplies || []), newReply]
+      });
+
+      setReplyingTo(null);
+      setReplyContent('');
+    } catch (error) {
+      console.error("Error adding reply: ", error);
+      alert("אירעה שגיאה בהוספת התגובה.");
+    }
   };
 
   const isGuest = user && user.isAnonymous;
@@ -881,7 +1037,7 @@ function TabCommunity({ user, posts, searchQuery, setSearchQuery, loading, handl
                   <div className="flex justify-between items-start mb-2">
                     <h3 className="font-bold text-lg text-slate-800">{post.title}</h3>
                     <span className="text-xs text-slate-400 bg-slate-50 px-2 py-1 rounded">
-                      {post.createdAt?.toDate ? post.createdAt.toDate().toLocaleDateString('he-IL') : 'פורסם לאחרונה'}
+                      {post.displayDate}
                     </span>
                   </div>
                   <p className="text-sm text-teal-600 mb-3 font-medium">{post.authorName}</p>
@@ -963,7 +1119,7 @@ function TabCommunity({ user, posts, searchQuery, setSearchQuery, loading, handl
   );
 }
 
-function LeadModal({ onClose }) {
+function LeadModal({ onClose, db, appId }) {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
@@ -975,15 +1131,32 @@ function LeadModal({ onClose }) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!name || !phone || !email) return;
+
     setIsSubmitting(true);
-    
-    // סימולציה של שליחה עד שנחבר את Firebase
-    setTimeout(() => {
-        setIsSubmitting(false);
-        setIsSuccess(true);
-    }, 1500);
+    try {
+      // שמירת הליד במסד הנתונים האמיתי של פיירבייס
+      const leadsRef = collection(db, 'artifacts', appId, 'public', 'data', 'leads');
+      await addDoc(leadsRef, {
+        name,
+        phone,
+        email,
+        status: status || 'לא צוין',
+        destination: destination || 'לא צוין',
+        notes: notes || '',
+        marketingConsent,
+        leadStatus: 'new',
+        createdAt: serverTimestamp(),
+      });
+      setIsSuccess(true);
+    } catch (error) {
+      console.error("Error saving lead:", error);
+      alert("אירעה שגיאה. אנא נסו שוב.");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
